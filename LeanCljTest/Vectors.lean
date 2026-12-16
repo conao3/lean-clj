@@ -1,5 +1,6 @@
 import Std.Data.HashMap
 import LeanCljTest.Basic
+import LeanCljTest.Names
 
 /-! Test vectors shared by the native oracle and the generated Clojure.
 
@@ -101,7 +102,7 @@ def floats : List String :=
 
 def chars : List String :=
   [toString 'a'.toNat, toString (Char.ofNat 955), toString 'Z'.toLower, toString '9'.isDigit,
-   toString ('a'.toNat + 1 |> Char.ofNat)]
+   toString ('a'.toNat + 1 |> Char.ofNat), toString '😀'.toNat]
 
 def lists : List String :=
   let xs := [5, 3, 8, 1, 9, 2]
@@ -179,6 +180,8 @@ def report (_ : Unit) : String :=
     ("basic", [toString (double 21), reprStr (Point.add ⟨1, -5⟩ ⟨2, 3⟩), toString (listMapSum [1, 2, 3]),
       toString (arrSquares 6), toString (firstEven? [1, 3, 4]), toString (u64wrap 0xFFFFFFFFFFFFFFFF 2)]),
     ("partials", partials.map toString),
+    ("names", (LeanCljTest.Names.exerciseNames 3).map toString),
+    ("escaped-string", [reprStr "quote: \" slash: \\ cr: \r tab: \t control: \x01 😀"]),
     ("words", (wordFreq "the cat and the hat and the bat").map toString),
     ("unicode", unicode), ("ints", ints.map toString), ("nats", nats.map toString),
     ("uints", uints), ("floats", floats), ("chars", chars), ("lists", lists), ("arrays", arrays),

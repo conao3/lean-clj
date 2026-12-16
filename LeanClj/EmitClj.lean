@@ -27,21 +27,30 @@ def rtCall (fn : String) (args : List Sx) : Sx := call (rt fn) args
 def isPlainChar (c : Char) : Bool :=
   (c.isAlphanum && c.toNat < 128) || c == '_' || c == '?' || c == '!' || c == '\''
 
-/-- Encode a Lean name as a Clojure symbol fragment: `.` separates components
-    as `-` (which never occurs in a Lean identifier, so the encoding is
-    injective), other non-symbol characters become `_xNN_`. -/
-def mangle (n : Name) : String := Id.run do
+/-- Encode each component separately. Hyphens can only be separators, and
+    literal text cannot introduce the escape prefix or a numeric component. -/
+def mangleComponent (s : String) : String := Id.run do
   let mut acc := ""
-  for c in (n.toString (escape := false)).toList do
-    if c == '.' then acc := acc.push '-'
-    else if isPlainChar c then acc := acc.push c
-    else acc := acc ++ s!"_x{c.toNat}_"
+  let mut chars := s.toList
+  if chars.isEmpty then return "_xE_"
+  while let c :: rest := chars do
+    if isPlainChar c && !(c == '_' && rest.head? == some 'x') then
+      acc := acc.push c
+    else
+      acc := acc ++ s!"_x{c.toNat}_"
+    chars := rest
   return acc
+
+def mangle (n : Name) : String :=
+  "-".intercalate (n.componentsRev.reverse.map fun
+    | .str _ s => mangleComponent s
+    | .num _ i => s!"_xN{i}_"
+    | .anonymous => "_xA_")
 
 /-- Internal (private) Clojure name of a collected Lean function. -/
 def internalName (n : Name) : String := "lean--" ++ mangle n
 
-def coreName (n : Name) : String := internalName n ++ "-tc"
+def coreName (n : Name) : String := "lean-tc--" ++ mangle n
 
 /-- `isEven?` → `is-even?`, `toJSON` → `to-json`. -/
 def kebab (s : String) : String := Id.run do
@@ -61,8 +70,16 @@ def kebab (s : String) : String := Id.run do
 /-- Public Clojure name of a root function: the components after `strip`,
     kebab-cased and joined by `-` (`Point.add` → `point-add`). -/
 def publicName (strip : Name) (n : Name) : String :=
-  let rel := if strip.isPrefixOf n && strip != n then n.replacePrefix strip .anonymous else Name.mkSimple n.getString!
-  "-".intercalate (rel.componentsRev.reverse.map fun c => kebab (c.toString (escape := false)))
+  let rel := if strip.isPrefixOf n && strip != n then n.replacePrefix strip .anonymous
+    else if let last :: _ := n.componentsRev then last else n
+  let candidate := "-".intercalate (rel.componentsRev.reverse.map fun c => kebab (c.toString (escape := false)))
+  -- Numeric and reserved reader tokens are not symbols; a leading quote starts
+  -- a reader macro. Keep existing names unchanged wherever they read as symbols.
+  if candidate.isEmpty || ["nil", "true", "false"].contains candidate ||
+      (candidate.toList.head?.any fun c => c.isDigit || c == '\'') ||
+      (candidate.startsWith "-" && ((candidate.toList.drop 1).head?.any Char.isDigit)) then
+    "lean-" ++ candidate
+  else candidate
 
 def varName (x : VarId) : String := s!"x_{x.idx}"
 
@@ -90,7 +107,7 @@ structure Ctx where
   env : Environment
   /-- Collected declarations by name. -/
   decls : Std.HashMap Name Decl
-  /-- Functions on a tail-call cycle of length ≥ 2; they get a `-tc` core that
+  /-- Functions on a tail-call cycle of length ≥ 2; they get a separate core function that
       returns `TailCall` values and a public wrapper that trampolines. -/
   tcSet : Std.HashSet Name
   self : Name
@@ -157,7 +174,7 @@ def emitFap (c : Name) (ys : Array Arg) : EmitM Sx := do
     | some sym => return rtCall sym (relevantArgs ps ys)
     | none => throw s!"extern without a C symbol: {d.name}"
   | some d =>
-    if isConst d then return call (.atom "force") [.atom (internalName c)]
+    if isConst d then return call (.atom "clojure.core/force") [.atom (internalName c)]
     else return call (.atom (internalName c)) (ys.toList.map argSx)
   | none => throw s!"function was not collected: {c}"
 
@@ -185,7 +202,7 @@ def emitPap (c : Name) (ys : Array Arg) : EmitM Sx := do
         let some sym := externSymbol ctx.env c | throw s!"extern without a C symbol: {c}"
         let rel := (xs.zip ps.toList).filterMap fun (x, p) => if isRelevant p then some x else none
         pure (rtCall sym rel)
-    return rtCall "closure" [call (.atom "fn") [.vec xs, body], .atom (toString ps.size), .vec (ys.toList.map argSx)]
+    return rtCall "closure" [call (.atom "clojure.core/fn") [.vec xs, body], .atom (toString ps.size), .vec (ys.toList.map argSx)]
   | some d =>
     let fn := Sx.atom (internalName c)
     return rtCall "closure" [fn, .atom (toString d.params.size), .vec (ys.toList.map argSx)]
@@ -289,7 +306,7 @@ def tailCycleMembers (decls : Array Decl) : Std.HashSet Name := Id.run do
 
 def withBindings (bs : Array (Sx × Sx)) (body : Sx) : Sx :=
   if bs.isEmpty then body
-  else .list [.atom "let", .vec (bs.toList.flatMap fun (a, b) => [a, b]), body]
+  else .list [.atom "clojure.core/let", .vec (bs.toList.flatMap fun (a, b) => [a, b]), body]
 
 /-- Prepend a statement to a body: `(do stmt body)`, flattening nested `do`. -/
 def seqDo (stmt : Sx) (body : Sx) : Sx :=
@@ -334,7 +351,7 @@ partial def emitBody (b : FnBody) : EmitM Sx := do
       let vSx ← emitBody v
       let kSx ← emitBody k
       let f := Sx.list [.atom (jpName j), .vec (xs.toList.map fun p => .atom (varName p.x)), vSx]
-      return .list [.atom "letfn", .vec [f], kSx]
+      return .list [.atom "clojure.core/letfn", .vec [f], kSx]
   | .set x i y k =>
     return seqDo (rtCall "set-obj!" [.atom (varName x), .atom (toString i), argSx y]) (← emitBody k)
   | .uset x i y k =>
@@ -345,7 +362,7 @@ partial def emitBody (b : FnBody) : EmitM Sx := do
     return seqDo (rtCall "set-tag!" [.atom (varName x), .atom (toString cidx)]) (← emitBody k)
   | .inc _ _ _ _ k | .dec _ _ _ _ k | .del _ k => emitBody k
   | .case _ x xType alts =>
-    let scrut : Sx := if xType.isScalar then call (.atom "long") [.atom (varName x)] else rtCall "tag" [.atom (varName x)]
+    let scrut : Sx := if xType.isScalar then call (.atom "clojure.core/long") [.atom (varName x)] else rtCall "tag" [.atom (varName x)]
     let mut clauses : Array Sx := #[]
     let mut dflt : Option Sx := none
     for alt in alts do
@@ -359,7 +376,7 @@ partial def emitBody (b : FnBody) : EmitM Sx := do
     | [_, only], none => return only
     | cs, d =>
       let fallback := d.getD (rtCall "unreachable" [])
-      return .list (.atom "case" :: scrut :: cs ++ [fallback])
+      return .list (.atom "clojure.core/case" :: scrut :: cs ++ [fallback])
   | .ret y => return argSx y
   | .jmp j ys =>
     let ctx ← read
@@ -392,12 +409,12 @@ def emitDecl (env : Environment) (decls : Std.HashMap Name Decl) (tcSet : Std.Ha
   let b := if restartMode then
       let r := Sx.atom "r__"
       let again := Sx.list (.atom "recur" :: (List.range ps.size).map fun i => rtCall "restart-arg" [r, .atom (toString i)])
-      .list [.atom "loop", loopVec,
-        .list [.atom "let", .vec [r, b], .list [.atom "if", rtCall "restart?" [r], again, r]]]
-    else if loopMode then .list [.atom "loop", loopVec, b]
+      .list [.atom "clojure.core/loop", loopVec,
+        .list [.atom "clojure.core/let", .vec [r, b], .list [.atom "if", rtCall "restart?" [r], again, r]]]
+    else if loopMode then .list [.atom "clojure.core/loop", loopVec, b]
     else b
   if ps.isEmpty then
-    return [.list [.atom "def", .atom s!"^:private {internalName f}", .list [.atom "delay", b]]]
+    return [.list [.atom "def", .atom s!"^:private {internalName f}", .list [.atom "clojure.core/delay", b]]]
   if tcSet.contains f then
     let args := ps.toList.map fun p => Sx.atom (varName p.x)
     return [
@@ -641,7 +658,7 @@ def emitPublic (strip : Name) (name target : Name) (module : String) (ps : Array
       match d with
       | some desc => rtCall "from-clj" [desc.toSx, .atom s!"a{i}"]
       | none => .atom "nil"
-    let inner := if ps.isEmpty then call (.atom "force") [.atom (internalName target)]
+    let inner := if ps.isEmpty then call (.atom "clojure.core/force") [.atom (internalName target)]
       else .list (.atom (internalName target) :: callArgs)
     .list [.atom "clojure.core/defn", pub, .vec argNames, rtCall "to-clj" [sig.result.toSx, inner]]
 
@@ -655,6 +672,13 @@ structure Output where
   externs : Array String
 
 def generate (roots : Array Name) (strip : Name) : MetaM Output := do
+  let roots := roots.foldl (fun (acc : Array Name) r => if acc.contains r then acc else acc.push r) #[]
+  let mut publicOwners : Std.HashMap String Name := {}
+  for r in roots do
+    let p := publicName strip r
+    if let some other := publicOwners[p]? then
+      throwError "Clojure export name '{p}' would refer to both {other} and {r}; select roots or change --strip-namespace"
+    publicOwners := publicOwners.insert p r
   let env ← getEnv
   let targets := roots.map (csimpTarget env)
   let decls ← match collect env (roots ++ targets) with
@@ -703,7 +727,7 @@ def generate (roots : Array Name) (strip : Name) : MetaM Output := do
     cljNss.map (fun ns => .list [.atom "clojure.core/when-not", .list [.atom "clojure.core/find-ns", quoted ns],
       .list [.atom "clojure.core/require", quoted ns]]) ++
     st.types.map (fun (k, sx) => rtCall "register-type!" [.atom (quoteString k), sx]) ++
-    (if names.isEmpty then #[] else #[.list (.atom "declare" :: names.toList)])
+    (if names.isEmpty then #[] else #[.list (.atom "clojure.core/declare" :: names.toList)])
   return {
     forms := header ++ body ++ pubForms
     publics := roots.map fun r => (r, publicName strip r)
@@ -714,6 +738,6 @@ def renderForms (forms : Array Sx) : String :=
 
 def nsForm (ns : String) (publics : Array String) : Sx :=
   let refer := Sx.list [.atom ":refer-clojure", .atom ":exclude", .vec (publics.toList.map .atom)]
-  .list [.atom "ns", .atom ns, refer, .list [.atom ":require", .vec [.atom rtNs]]]
+  .list [.atom "clojure.core/ns", .atom ns, refer, .list [.atom ":require", .vec [.atom rtNs]]]
 
 end LeanClj

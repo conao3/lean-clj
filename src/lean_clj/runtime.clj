@@ -1372,6 +1372,20 @@
                :sum (sum->map t v))))))
 
 
+(defn- char-code-point
+  [v]
+  (let [cp (cond
+             (char? v) (int v)
+             (integer? v) v
+             (string? v) (let [^String s v
+                               n (.length s)]
+                           (when (and (<= 1 n 2) (= 1 (.codePointCount s 0 n)))
+                             (.codePointAt s 0))))]
+    (if (and cp (<= 0 cp 0x10ffff) (not (<= 0xd800 cp 0xdfff)))
+      (long cp)
+      (throw (ex-info "lean-clj: expected a Unicode scalar value for Char" {:type :char :value v})))))
+
+
 (defn from-clj
   [d v]
   (if (keyword? d)
@@ -1380,7 +1394,7 @@
       :int (norm (bigint v))
       :bool (if v 1 0)
       :string v
-      :char (if (char? v) (long (int v)) (long v))
+      :char (char-code-point v)
       :u64 (low64 (bigint v))
       :float (double v)
       :unit 0

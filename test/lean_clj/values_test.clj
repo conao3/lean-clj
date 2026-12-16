@@ -72,6 +72,24 @@
   (t/is (every? #(< -1 % 10) (gen/sample (types/gen '(Fin 10)) 30))))
 
 
+(lean/deflean character-values
+              (def bounce-char [c Char] Char c)
+              (def char-value [c Char] Nat (.toNat c))
+              (def character-sequence [xs (List (Option Char))] (List (Option Char)) xs))
+
+
+(t/deftest unicode-char-round-trip
+  (t/is (= \λ (bounce-char \λ)))
+  (t/is (= \λ (bounce-char "λ")))
+  (t/is (= "😀" (bounce-char 0x1f600)))
+  (t/is (= 0x1f600 (char-value (bounce-char "😀"))))
+  (t/is (= '(\a nil "😀") (character-sequence [\a nil "😀"])))
+  (doseq [bad ["" "ab" "😀😀" (str (char 0xd800)) (char 0xdfff)
+               -1 0x110000 (inc (bigint Long/MAX_VALUE)) 1.5 nil]]
+    (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"expected a Unicode scalar value"
+            (bounce-char bad)))))
+
+
 (lt/defn word-counts
   [words (List String)]
   (Map String Nat)

@@ -98,7 +98,7 @@ according to the Lean signature:
 | `Nat`, `Int`, `UInt8`..`UInt64`, `Fin n`, `Float` | numbers (`BigInt` beyond `Long`) |
 | `Unit` | `nil` |
 | `Bool` | `true` / `false` |
-| `Char` | `Character` |
+| `Char` | `Character` for BMP characters, a single-code-point string for supplementary characters |
 | `String` | string |
 | `List α` / `Array α` | list / vector |
 | `Option α` | the value or `nil` |
@@ -108,6 +108,11 @@ according to the Lean signature:
 | other inductives (`Except` too) | maps with a `:tag` (`{:tag :circle :r 1}`, `{:tag :ok :value 3}`) |
 | `Clj.Map κ ν` / `Clj.Set α` | map / set |
 | `IO α` | the value of running the action, or an exception |
+
+For generated Lean functions, `Char` inputs also accept a string containing
+exactly one Unicode scalar value or its integer code point. Lone surrogates,
+invalid code points, and strings with more than one code point are rejected.
+The Clojure signature models in `lean-clj.types` still describe JVM characters.
 
 Other types pass through in the runtime representation (`Ctor` objects, and
 `Closure` objects that also implement `IFn`).
@@ -333,7 +338,10 @@ parameters, 254 input the backend cannot handle, 255 other failures.
 
 Public functions take the Lean name relative to the module (or
 `--strip-namespace`) in kebab-case: `Point.add` → `point-add`, `isEven?` →
-`is-even?`. An `IO` action runs when called and returns its value, or throws
+`is-even?`. Reader tokens such as `nil` are prefixed with `lean-`. If distinct
+roots would generate the same Clojure name, generation reports both Lean
+names instead of silently replacing one. Select different roots or adjust
+`--strip-namespace` to disambiguate. An `IO` action runs when called and returns its value, or throws
 for an error; its output goes to `*out*` and `*err*`.
 
 The backend works on Lean's compiler IR. A hand-written runtime

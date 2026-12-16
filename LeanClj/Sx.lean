@@ -61,7 +61,9 @@ partial def render (ind : Nat) (sx : Sx) : String :=
     | .list [] => "()"
     | .list (h :: t) =>
       let hs := h.flat
-      match hs, t with
+      -- The emitter qualifies core functions and macros to avoid name clashes.
+      let layoutHead := if hs.startsWith "clojure.core/" then String.ofList (hs.toList.drop 13) else hs
+      match layoutHead, t with
       | "let", bs :: body | "loop", bs :: body | "letfn", bs :: body =>
         let bInd := ind + hs.length + 2
         "(" ++ hs ++ " " ++ renderBindings bInd bs ++ renderTail (ind + 2) body ++ ")"

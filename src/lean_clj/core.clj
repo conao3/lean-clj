@@ -31,6 +31,11 @@
   "0.3.1")
 
 
+(def ^:private cache-format
+  "Bump when the generated forms change without a library release."
+  2)
+
+
 (defn- project-root
   "The nearest directory from the working directory up that holds a
   `deps.edn`, or the working directory."
@@ -249,7 +254,7 @@
          module (module-name ns-name block)
          lean (lean-file module opts src)
          _ (spit-if-changed (io/file ws (module-path module)) (:text lean))
-         key (sha256 (pr-str [generator-version (sha256 (pr-str clj-files)) (str ns-name) (:text lean)
+         key (sha256 (pr-str [generator-version cache-format (sha256 (pr-str clj-files)) (str ns-name) (:text lean)
                               (embedded-sources ws (:imports opts))]))
          cached (io/file ws "cache" (str key ".clj"))
          text (if (.exists cached)
